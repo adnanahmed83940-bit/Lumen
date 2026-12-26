@@ -57,7 +57,7 @@ jobs:
               compileSdk 34
               defaultConfig {
                   applicationId 'com.opal.app'
-                  minSdk 28
+                  minSdk 29
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
@@ -117,7 +117,7 @@ jobs:
           const val DAY_MS = 86_400_000L
 
           fun stamp(ms: Long): String =
-              SimpleDateFormat("EEE, MMM dd, yyyy • HH:mm:ss", Locale.US).format(Date(ms))
+              SimpleDateFormat("EEE, MMM dd, yyyy • hh:mm:ss a", Locale.US).format(Date(ms))
 
           fun duration(ms: Long): String {
               val s = ms / 1000
@@ -128,23 +128,24 @@ jobs:
               private val p = c.getSharedPreferences("opal", Context.MODE_PRIVATE)
               val running get() = p.getBoolean("isRunning", false)
               val start get() = p.getLong("startTimestamp", 0L)
-              val goal: Int? get() = if (p.contains("goalDays")) p.getInt("goalDays", 0) else null
+              val goal: Double? get() = (p.getString("goal", null)?.toDoubleOrNull()
+                  ?: if (p.contains("goalDays")) p.getInt("goalDays", 0).toDouble() else null)?.takeIf { it > 0 }
               val elapsed get() = if (running) (System.currentTimeMillis() - start).coerceAtLeast(0L) else 0L
               val progress: Float get() {
                   val g = goal ?: return 0f
                   return (elapsed.toDouble() / (g * DAY_MS)).coerceIn(0.0, 1.0).toFloat()
               }
 
-              fun begin(days: Int?) {
+              fun begin(days: Double?) {
                   val e = p.edit().putLong("startTimestamp", System.currentTimeMillis()).putBoolean("isRunning", true)
-                  if (days == null) e.remove("goalDays") else e.putInt("goalDays", days)
+                  e.remove("goalDays"); if (days == null) e.remove("goal") else e.putString("goal", days.toString())
                   e.commit()
               }
 
               // Changes only the goal; the start time is never touched.
-              fun setGoal(days: Int?) {
+              fun setGoal(days: Double?) {
                   val e = p.edit()
-                  if (days == null) e.remove("goalDays") else e.putInt("goalDays", days)
+                  e.remove("goalDays"); if (days == null) e.remove("goal") else e.putString("goal", days.toString())
                   e.apply()
               }
 
@@ -173,6 +174,7 @@ jobs:
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.Paint
+          import android.graphics.Typeface
           import android.os.SystemClock
           import android.view.HapticFeedbackConstants
           import android.view.MotionEvent
@@ -183,6 +185,8 @@ jobs:
                   set(v) { field = v; contentDescription = v; invalidate() }
               var holdMs = 0L
               var accent = Color.WHITE
+              var style = 0 // 0 outline, 1 solid, 2 text only
+                  set(v) { field = v; invalidate() }
               var onFire: () -> Unit = {}
               private var armed = false
               private var since = 0L
@@ -239,27 +243,30 @@ jobs:
                   val h = height.toFloat()
                   val r = h / 2
                   paint.style = Paint.Style.FILL
-                  paint.color = Color.rgb(12, 12, 16)
-                  c.drawRoundRect(0f, 0f, w, h, r, r, paint)
+                  if (style != 2) {
+                      paint.color = if (style == 1) Color.rgb(240, 242, 245) else Color.argb(150, 24, 24, 28)
+                      c.drawRoundRect(0f, 0f, w, h, r, r, paint)
+                  }
                   if (armed && holdMs > 0) {
                       val f = ((SystemClock.elapsedRealtime() - since).toFloat() / holdMs).coerceAtMost(1f)
                       c.save()
                       c.clipRect(0f, 0f, w * f, h)
                       paint.color = accent
-                      paint.alpha = 150
+                      paint.alpha = 130
                       c.drawRoundRect(0f, 0f, w, h, r, r, paint)
                       c.restore()
                       postInvalidateOnAnimation()
                   }
-                  paint.style = Paint.Style.STROKE
-                  paint.strokeWidth = dp
-                  paint.color = accent
-                  c.drawRoundRect(dp, dp, w - dp, h - dp, r, r, paint)
-                  paint.style = Paint.Style.FILL
-                  paint.color = Color.WHITE
-                  paint.textSize = 14 * dp
+                  paint.color = when (style) {
+                      1 -> Color.BLACK
+                      2 -> Color.rgb(150, 154, 162)
+                      else -> Color.rgb(225, 228, 232)
+                  }
+                  if (armed && holdMs == 0L) paint.alpha = 120
+                  paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                  paint.textSize = 13 * dp
                   paint.textAlign = Paint.Align.CENTER
-                  paint.letterSpacing = 0.15f
+                  paint.letterSpacing = 0.08f
                   c.drawText(label, w / 2, r - (paint.ascent() + paint.descent()) / 2, paint)
               }
           }
@@ -271,6 +278,10 @@ jobs:
           import android.app.Dialog
           import android.graphics.Color
           import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.text.SpannableString
+          import android.text.style.ForegroundColorSpan
+          import android.text.style.RelativeSizeSpan
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
@@ -311,12 +322,17 @@ jobs:
                   textSize = size
                   setTextColor(color)
                   gravity = Gravity.CENTER
-                  setShadowLayer(10f, 0f, 0f, Color.BLACK)
+                  setShadowLayer(22f, 0f, 2f, Color.BLACK)
+              }
+
+              private fun pill(color: Int) = GradientDrawable().apply {
+                  setColor(color)
+                  cornerRadius = dp(22).toFloat()
               }
 
               private fun counter(max: Int) = label(max.toFloat()).apply {
                   maxLines = 1
-                  typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                  typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
                   fontFeatureSettings = "tnum"
                   setAutoSizeTextTypeUniformWithConfiguration(12, max, 1, TypedValue.COMPLEX_UNIT_SP)
               }
@@ -327,38 +343,41 @@ jobs:
                   gem = GemView(this) { store.progress }
                   val column = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(dp(24), dp(12), dp(24), dp(20))
+                      setPadding(dp(28), dp(16), dp(28), dp(24))
                   }
                   fun put(v: View, h: Int = -2) = column.addView(v, LinearLayout.LayoutParams(-1, h))
 
                   val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                  header.addView(label(18f).apply {
+                  header.addView(label(13f).apply {
                       text = "LUMEN"
-                      letterSpacing = 0.4f
+                      letterSpacing = 0.55f
                       gravity = Gravity.START
                   }, LinearLayout.LayoutParams(0, -2, 1f))
                   header.addView(HoldButton(this).apply {
-                      label = "HISTORY"
-                      accent = Color.DKGRAY
+                      label = "History"
+                      style = 2
                       onFire = { showHistory() }
-                  }, LinearLayout.LayoutParams(dp(120), dp(40)))
+                  }, LinearLayout.LayoutParams(dp(80), dp(40)))
                   put(header)
 
                   val space = View(this)
                   column.addView(space, LinearLayout.LayoutParams(-1, 0, 1f))
-                  days = counter(52)
-                  time = counter(44)
-                  percent = label(22f, Color.rgb(0, 229, 255))
-                  info = label(12f, Color.LTGRAY)
+                  days = counter(68)
+                  time = counter(32)
+                  percent = label(14f, Color.rgb(150, 230, 240))
+                  info = label(11f, Color.rgb(125, 130, 138))
                   input = EditText(this).apply {
-                      hint = "Goal in days (blank = no goal)"
-                      inputType = InputType.TYPE_CLASS_NUMBER
-                      filters = arrayOf(InputFilter.LengthFilter(5))
+                      hint = "none"
+                      background = null
+                      minWidth = dp(64)
+                      setPadding(dp(8), 0, dp(8), 0)
+                      inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                      filters = arrayOf(InputFilter.LengthFilter(8))
                       gravity = Gravity.CENTER
-                      textSize = 16f
+                      textSize = 15f
                       setTextColor(Color.WHITE)
-                      setHintTextColor(Color.GRAY)
-                      setText(store.goal?.toString() ?: "")
+                      setHintTextColor(Color.rgb(95, 98, 105))
+                      setText(store.goal?.let { plain(it) } ?: "")
                   }
                   input.imeOptions = EditorInfo.IME_ACTION_DONE
                   input.setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
@@ -372,12 +391,23 @@ jobs:
                       }
                   })
                   action = HoldButton(this).apply { onFire = { toggle() } }
-                  put(days, dp(64))
-                  put(time, dp(56))
+                  put(days, dp(76))
+                  put(time, dp(44))
                   put(percent)
-                  put(info, dp(48))
-                  put(input, dp(52))
-                  put(action, dp(58))
+                  put(info, dp(44))
+                  val goalRow = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      background = pill(Color.argb(150, 24, 24, 28))
+                      setPadding(dp(18), 0, dp(18), 0)
+                      addView(label(12f, Color.rgb(125, 130, 138)).apply { text = "Goal" })
+                      addView(input, LinearLayout.LayoutParams(-2, -1))
+                      addView(label(12f, Color.rgb(125, 130, 138)).apply { text = "days" })
+                  }
+                  column.addView(goalRow, LinearLayout.LayoutParams(-2, dp(44)).apply {
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      topMargin = dp(6)
+                  })
+                  column.addView(action, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(16) })
 
                   space.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                       val x = column.width / 2f
@@ -403,7 +433,10 @@ jobs:
                   super.onPause()
               }
 
-              private fun typedGoal(): Int? = input.text.toString().toIntOrNull()?.takeIf { it > 0 }
+              private fun typedGoal(): Double? =
+                  input.text.toString().toDoubleOrNull()?.takeIf { it > 0 }?.coerceAtMost(99999.0)
+
+              private fun plain(d: Double) = java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString()
 
               private fun hideKeyboard() {
                   getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
@@ -428,20 +461,27 @@ jobs:
                   val ms = store.elapsed
                   val s = ms / 1000
                   val goal = store.goal
-                  days.text = "${s / 86400} DAYS"
-                  time.text = String.format(Locale.US, "%02d : %02d : %02d", s / 3600 % 24, s / 60 % 60, s % 60)
+                  val count = "${s / 86400}"
+                  days.text = SpannableString("$count DAYS").apply {
+                      setSpan(RelativeSizeSpan(0.22f), count.length, length, 0)
+                      setSpan(ForegroundColorSpan(Color.rgb(125, 130, 138)), count.length, length, 0)
+                  }
+                  time.text = String.format(Locale.US, "%02d:%02d:%02d", s / 3600 % 24, s / 60 % 60, s % 60)
                   percent.visibility = if (running && goal != null) View.VISIBLE else View.INVISIBLE
                   if (running && goal != null) {
                       val pct = floor(ms * 10000.0 / (goal * DAY_MS)) / 100
                       percent.text = String.format(Locale.US, "%.2f%%", pct)
                   }
                   info.text = if (!running) "Ready when you are"
-                      else "Started ${stamp(store.start)}\n" + (goal?.let { "Goal: $it days" } ?: "No goal")
+                      else "Started ${stamp(store.start)}\n" + (goal?.let {
+                          "Goal: ${plain(it)} days = ${duration((it * DAY_MS).toLong())}" } ?: "No goal")
                   action.holdMs = if (running) 5000L else 0L
+                  action.style = if (running) 0 else 1
                   action.accent = if (running) Color.rgb(255, 30, 110) else Color.rgb(0, 229, 255)
-                  action.label = if (running) "HOLD 5s TO STOP" else "START"
+                  action.label = if (running) "Hold to stop" else "Start"
+                  gem.invalidate()
 
-                  val brightness = if (store.progress >= 1f) 1f else -1f
+                  val brightness = if (store.progress >= 0.75f) 1f else -1f
                   if (window.attributes.screenBrightness != brightness) {
                       window.attributes = window.attributes.also { it.screenBrightness = brightness }
                   }
@@ -463,27 +503,28 @@ jobs:
                       }
                       for (i in log.length() - 1 downTo 0) {
                           val e = log.getJSONObject(i)
-                          list.addView(label(13f, Color.LTGRAY).apply {
+                          if (i < log.length() - 1) list.addView(View(this), LinearLayout.LayoutParams(-1, dp(10)))
+                          list.addView(label(12f, Color.rgb(170, 174, 182)).apply {
                               gravity = Gravity.START
-                              setPadding(0, dp(12), 0, dp(12))
+                              setPadding(dp(18), dp(14), dp(18), dp(14))
+                              background = pill(Color.rgb(18, 18, 21))
+                              setLineSpacing(dp(3).toFloat(), 1f)
                               text = "${e.getString("duration")}\nStart: ${e.getString("start")}\nStop:  ${e.getString("stop")}"
                           })
-                          list.addView(View(this).apply { setBackgroundColor(Color.rgb(32, 32, 40)) },
-                              LinearLayout.LayoutParams(-1, dp(1)))
                       }
                   }
                   fill()
-                  root.addView(label(18f).apply { text = "HISTORY" }, LinearLayout.LayoutParams(-1, dp(48)))
+                  root.addView(label(13f).apply { text = "HISTORY"; letterSpacing = 0.4f }, LinearLayout.LayoutParams(-1, dp(48)))
                   root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
                   root.addView(HoldButton(this).apply {
-                      label = "HOLD 5s TO CLEAR"
+                      label = "Hold to clear"
                       holdMs = 5000L
                       accent = Color.rgb(255, 30, 110)
                       onFire = { store.clearHistory(); fill() }
                   }, LinearLayout.LayoutParams(-1, dp(54)))
                   root.addView(HoldButton(this).apply {
-                      label = "CLOSE"
-                      accent = Color.DKGRAY
+                      label = "Close"
+                      style = 2
                       onFire = { dialog.dismiss() }
                   }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) })
                   dialog.setContentView(root)
@@ -628,11 +669,46 @@ jobs:
               for c, w in zip("LUMEN", widths):
                   d.text((x, N * cy), c, font=font, fill=(235, 252, 255), anchor="lm")
                   x += w + gap
+          def opal_texture():
+              W, H = 1024, 512
+              rng = np.random.default_rng(9)
+              a = np.linspace(0, np.pi, H)[:, None]
+              b = np.linspace(0, 2 * np.pi, W)[None, :]
+              P = np.stack(np.broadcast_arrays(np.sin(a) * np.sin(b), np.cos(a), np.sin(a) * np.cos(b)))
+
+              W3 = 0
+
+              def noise(freq, stretch=(1, 1, 1)):
+                  g = rng.random((64, 64, 64))
+                  q = (P + W3) * np.array(stretch)[:, None, None] * freq + 20
+                  i = np.floor(q).astype(int)
+                  f = q - i
+                  f = f * f * (3 - 2 * f)
+                  out = 0
+                  for corner in range(8):
+                      o = [(corner >> d) & 1 for d in range(3)]
+                      w = np.prod([f[d] if o[d] else 1 - f[d] for d in range(3)], axis=0)
+                      out = out + w * g[tuple((i[d] + o[d]) % 64 for d in range(3))]
+                  return out
+
+              W3 = np.stack([noise(2), noise(2), noise(2)]) * .9 - .45
+              img = np.zeros((H, W, 3)) + (175, 232, 240)
+              img = img + (noise(2.5) - .5)[..., None] * (170, 150, 90)
+              colors = [(30,255,120),(255,235,60),(0,215,255),(40,80,255),(255,130,30),(210,70,255)]
+              for n, col in enumerate(colors * 2):
+                  m = np.clip((noise(2 + n % 3, (1, 1.8, 1) if n % 2 else (1.8, 1, 1)) - .56) * 4, 0, .85)[..., None]
+                  img = img * (1 - m) + np.array(col) * m
+              img *= (.7 + .6 * noise(14, (1, .25, 1)))[..., None]
+              veins = (1 - np.abs(noise(6) * 2 - 1)) ** 18
+              img += veins[..., None] * 60
+              return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
+
+
           import os
           res = "app/src/main/res/"
           os.makedirs(res + "drawable-nodpi", exist_ok=True)
           os.makedirs(res + "drawable-anydpi-v26", exist_ok=True)
-          render(1024).save(res + "drawable-nodpi/stone.png")
+          opal_texture().save(res + "drawable-nodpi/stone.png")
           icon = Image.new("RGB", (432, 432))
           icon.paste(logo(1024).resize((290, 290), Image.LANCZOS), (71, 71))
           icon.save(res + "drawable-nodpi/ic_fg.png")
@@ -647,84 +723,213 @@ jobs:
 
           import android.content.Context
           import android.graphics.*
-          import android.os.SystemClock
+          import android.view.MotionEvent
           import android.view.View
           import kotlin.math.*
 
           class GemView(c: Context, private val progress: () -> Float) : View(c) {
-              private val stone = BitmapFactory.decodeResource(resources, R.drawable.stone,
+              private val tex = BitmapFactory.decodeResource(resources, R.drawable.stone,
                   BitmapFactory.Options().apply { inScaled = false })
-              private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+              private val rows = 48
+              private val cols = 72
+              private val n = (rows + 1) * (cols + 1)
+              private val base = FloatArray(n * 3)
+              private val rot = FloatArray(n * 3)
+              private val xy = FloatArray(n * 2)
+              private val uv = FloatArray(n * 2)
+              private val shade = IntArray(n * 2)
+              private val gloss = IntArray(n * 2)
+              private val idx = ShortArray(rows * cols * 6)
+              private val back = ShortArray(rows * cols * 6)
+              private val paint = Paint()
               private val add = PorterDuffXfermode(PorterDuff.Mode.ADD)
-              private val atop = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-              private val box = RectF()
+              private val skin = BitmapShader(tex, Shader.TileMode.REPEAT, Shader.TileMode.MIRROR)
               private var gx = 0f
               private var gy = 0f
               private var gr = 0f
+              private var yaw = 0.3f
+              private var pitch = 0.1f
+              private var lastX = 0f
+              private var lastY = 0f
 
-              init { setLayerType(LAYER_TYPE_HARDWARE, null) }
+              init {
+                  for (i in 0..rows) for (j in 0..cols) {
+                      val k = i * (cols + 1) + j
+                      val a = PI.toFloat() * i / rows
+                      val b = 2 * PI.toFloat() * j / cols
+                      val x = sin(a) * sin(b)
+                      val y = cos(a)
+                      val z = sin(a) * cos(b)
+                      val r = 1f + 0.14f * sin(3 * x + 1) * sin(2 * y + 0.5f) + 0.09f * sin(3 * z + 2 * x)
+                      base[k * 3] = x * r * 0.82f
+                      base[k * 3 + 1] = y * r
+                      base[k * 3 + 2] = z * r * 0.68f
+                      uv[k * 2] = tex.width.toFloat() * j / cols
+                      uv[k * 2 + 1] = tex.height.toFloat() * i / rows
+                  }
+              }
 
               fun place(x: Float, y: Float, r: Float) {
                   gx = x; gy = y; gr = r
                   invalidate()
               }
 
-              private fun light(c: Canvas, x: Float, y: Float, r: Float, color: Int, alpha: Float) {
-                  if (r <= 0f) return
+              // Drag left/right or up/down to turn the stone.
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                      if (hypot(e.x - gx, e.y - gy) > gr * 1.2f) return false
+                      parent.requestDisallowInterceptTouchEvent(true)
+                  } else if (e.actionMasked == MotionEvent.ACTION_MOVE) {
+                      yaw += (e.x - lastX) / gr * 1.6f
+                      pitch += (e.y - lastY) / gr * 1.6f
+                      invalidate()
+                  }
+                  lastX = e.x
+                  lastY = e.y
+                  return true
+              }
+
+              // Soft camera-like bloom: a smooth falloff with no visible edge.
+              private fun light(c: Canvas, r: Float, color: Int, alpha: Float) {
+                  if (r <= 0f || alpha <= 0f) return
+                  paint.reset()
+                  paint.xfermode = add
+                  paint.isDither = true
+                  val colors = IntArray(6) {
+                      val f = floatArrayOf(1f, 0.82f, 0.5f, 0.22f, 0.07f, 0f)[it]
+                      (color and 0xFFFFFF) or ((alpha.coerceAtMost(1f) * f * 255).toInt() shl 24)
+                  }
+                  paint.shader = RadialGradient(gx, gy, r, colors,
+                      floatArrayOf(0f, 0.18f, 0.36f, 0.56f, 0.76f, 1f), Shader.TileMode.CLAMP)
+                  c.drawCircle(gx, gy, r, paint)
+              }
+
+              private fun rays(c: Canvas, p: Float, t: Float) {
+                  val len = gr * (1.6f + 2.2f * p)
                   paint.reset()
                   paint.isAntiAlias = true
                   paint.xfermode = add
-                  val a = (alpha.coerceIn(0f, 1f) * 255).toInt()
-                  val inner = (color and 0xFFFFFF) or (a shl 24)
-                  val mid = (color and 0xFFFFFF) or ((a / 3) shl 24)
-                  paint.shader = RadialGradient(x, y, r, intArrayOf(inner, mid, 0),
-                      floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
-                  c.drawCircle(x, y, r, paint)
+                  val a0 = (60 * p * p).toInt()
+                  paint.shader = RadialGradient(gx, gy, len, intArrayOf(Color.argb(a0, 255, 255, 255),
+                      Color.argb(a0 / 3, 190, 245, 255), 0), floatArrayOf(0.2f, 0.55f, 1f), Shader.TileMode.CLAMP)
+                  val ray = Path()
+                  for (i in 0 until 40) {
+                      val a = i * PI.toFloat() / 20 + t * 0.04f
+                      val w = 0.012f + 0.03f * abs(sin(i * 7.3f))
+                      val l = len * (0.55f + 0.45f * abs(sin(i * 3.1f + t * 0.6f)))
+                      ray.reset()
+                      ray.moveTo(gx, gy)
+                      ray.lineTo(gx + cos(a - w) * l, gy + sin(a - w) * l)
+                      ray.lineTo(gx + cos(a + w) * l, gy + sin(a + w) * l)
+                      ray.close()
+                      c.drawPath(ray, paint)
+                  }
               }
+
+              private fun mesh(c: Canvas, ids: ShortArray, count: Int, texture: FloatArray?, colors: IntArray?) {
+                  c.drawVertices(Canvas.VertexMode.TRIANGLES, n * 2, xy, 0, texture, 0, colors, 0, ids, 0, count, paint)
+              }
+
+              private fun tint(gain: Float, sat: Float) = ColorMatrixColorFilter(ColorMatrix().apply {
+                  setSaturation(sat)
+                  postConcat(ColorMatrix().apply { setScale(gain, gain, gain, 1f) })
+              })
 
               override fun onDraw(c: Canvas) {
                   if (gr <= 1f) return
                   val p = progress()
-                  val t = (SystemClock.uptimeMillis() % 600_000L) / 1000f
-                  val breath = 0.92f + 0.08f * sin(t * 1.4f)
-                  val power = (0.65f + 0.35f * p) * breath
-                  val cy = gy - gr * 0.1f
-                  light(c, gx, cy, gr * (2.2f + p), 0xFF58E8FF.toInt(), 0.55f * power)
-                  light(c, gx, cy, gr * 1.35f, Color.WHITE, 0.6f * power)
+                  val lit = p.pow(0.6f)
+                  val t = (android.os.SystemClock.uptimeMillis() % 600_000L) / 1000f
+                  val pulse = 1f + 0.05f * sin(t * 1.5f)
 
-                  // The bitmap is square; the stone and stand fill about 85% of its height.
-                  val half = gr * 0.95f
-                  box.set(gx - half, gy - half, gx + half, gy + half)
-                  val layer = c.saveLayer(box, null)
+                  light(c, gr * (1.6f + 2.8f * lit) * pulse, 0xFF9CEBFF.toInt(), 0.85f * lit)
+                  light(c, gr * (1.15f + 1.2f * p), Color.WHITE, 0.95f * p)
+                  if (p > 0f) rays(c, p, t)
+
                   paint.reset()
                   paint.isAntiAlias = true
-                  paint.isFilterBitmap = true
-                  c.drawBitmap(stone, null, box, paint)
-                  // Moving play-of-color, kept inside the stone by SRC_ATOP.
-                  val shift = (t * 0.12f % 1f) * half * 2
-                  paint.xfermode = atop
-                  paint.shader = LinearGradient(box.left + shift, box.top, box.left + half + shift, box.top + half,
-                      intArrayOf(0x0000FFC8, 0x6000FFC8, 0x553C78FF, 0x55FF50DC, 0x50FFD23C, 0x0000FFC8),
-                      null, Shader.TileMode.REPEAT)
-                  c.drawRect(box, paint)
-                  c.restoreToCount(layer)
+                  paint.color = Color.rgb(18, 22, 26)
+                  c.drawOval(gx - gr * 0.55f, gy + gr * 0.72f, gx + gr * 0.55f, gy + gr * 0.98f, paint)
 
-                  light(c, gx, cy, gr * 0.75f, 0xFFBFFFF4.toInt(), (0.18f + 0.45f * p * p) * breath)
-                  val spots = floatArrayOf(-0.22f, -0.42f, 0.18f, -0.55f, 0.36f, 0.12f, -0.34f, 0.22f, 0.04f, -0.08f)
-                  for (i in 0 until 5) {
-                      val f = max(0f, sin(t * 1.9f + i * 2.1f)).pow(4)
-                      val x = gx + spots[i * 2] * gr
-                      val y = gy + spots[i * 2 + 1] * gr
-                      val s = gr * (0.1f + 0.2f * p) * f
-                      light(c, x, y, s, Color.WHITE, f)
-                      paint.reset()
-                      paint.xfermode = add
-                      paint.color = Color.argb((200 * f).toInt(), 255, 255, 255)
-                      paint.strokeWidth = gr * 0.007f
-                      c.drawLine(x - s * 1.6f, y, x + s * 1.6f, y, paint)
-                      c.drawLine(x, y - s * 1.6f, x, y + s * 1.6f, paint)
+                  val cy = cos(yaw)
+                  val sy = sin(yaw)
+                  val cp = cos(pitch)
+                  val sp = sin(pitch)
+                  for (k in 0 until n) {
+                      val x0 = base[k * 3]
+                      val y0 = base[k * 3 + 1]
+                      val z0 = base[k * 3 + 2]
+                      val x = x0 * cy + z0 * sy
+                      val z1 = z0 * cy - x0 * sy
+                      val y = y0 * cp - z1 * sp
+                      val z = y0 * sp + z1 * cp
+                      rot[k * 3] = x
+                      rot[k * 3 + 1] = y
+                      rot[k * 3 + 2] = z
+                      xy[k * 2] = gx + x * gr * 0.8f
+                      xy[k * 2 + 1] = gy - y * gr * 0.8f
+                      // Ellipsoid normal for smooth lighting.
+                      var nx = x0 / 0.67f
+                      var ny = y0
+                      var nz = z0 / 0.46f
+                      val len = sqrt(nx * nx + ny * ny + nz * nz)
+                      nx /= len; ny /= len; nz /= len
+                      val rx = nx * cy + nz * sy
+                      val rz1 = nz * cy - nx * sy
+                      val ry = ny * cp - rz1 * sp
+                      val rz = ny * sp + rz1 * cp
+                      val diffuse = max(0f, -0.4f * rx + 0.55f * ry + 0.73f * rz)
+                      val dark = ((1f - diffuse) * (170f - 125f * lit)).toInt().coerceIn(0, 200)
+                      shade[k] = Color.argb(dark, 0, 0, 0)
+                      val rim = (1f - abs(rz)).pow(3)
+                      val g = diffuse.pow(50) * (0.2f + 0.8f * lit) + rim * (0.08f + 0.7f * lit)
+                      gloss[k] = Color.argb((g * 255).toInt().coerceIn(0, 255), 210, 250, 255)
                   }
-                  postInvalidateDelayed(33)
+                  var count = 0
+                  var far = 0
+                  fun front(a: Int, b: Int, d: Int) {
+                      val area = (xy[b * 2] - xy[a * 2]) * (xy[d * 2 + 1] - xy[a * 2 + 1]) -
+                          (xy[b * 2 + 1] - xy[a * 2 + 1]) * (xy[d * 2] - xy[a * 2])
+                      if (area > 0f) {
+                          idx[count++] = a.toShort(); idx[count++] = b.toShort(); idx[count++] = d.toShort()
+                      } else {
+                          back[far++] = a.toShort(); back[far++] = b.toShort(); back[far++] = d.toShort()
+                      }
+                  }
+                  for (i in 0 until rows) for (j in 0 until cols) {
+                      val a = i * (cols + 1) + j
+                      val b = a + cols + 1
+                      front(a, b, a + 1)
+                      front(a + 1, b, b + 1)
+                  }
+
+                  // Far side first, then the near side added on top: you see into the stone.
+                  paint.reset()
+                  paint.isFilterBitmap = true
+                  paint.shader = skin
+                  paint.alpha = 240
+                  paint.colorFilter = tint(0.05f + 0.75f * lit, 0.2f + lit)
+                  val inner = FloatArray(n * 2) { uv[it] + if (it % 2 == 0) 420f - yaw * 90f else 130f }
+                  mesh(c, back, far, inner, null)
+
+                  paint.xfermode = add
+                  paint.colorFilter = tint(0.04f + 0.7f * lit, 0.2f + lit)
+                  mesh(c, idx, count, uv, null)
+
+                  paint.reset()
+                  mesh(c, idx, count, null, shade)
+                  paint.xfermode = add
+                  mesh(c, idx, count, null, gloss)
+
+                  // Light from inside, then bloom that spills over the edges.
+                  light(c, gr * 1.05f, 0xFFE8FFFF.toInt(), 0.6f * lit * pulse)
+                  light(c, gr * (0.9f + 1.1f * p), Color.WHITE, 0.45f * p * p * pulse)
+                  // Shade under the stone so the counter stays readable.
+                  paint.reset()
+                  paint.shader = LinearGradient(0f, gy + gr * 0.9f, 0f, gy + gr * 1.5f, 0,
+                      Color.argb(215, 0, 0, 0), Shader.TileMode.CLAMP)
+                  c.drawRect(0f, gy + gr * 0.9f, width.toFloat(), height.toFloat(), paint)
+                  if (p > 0f) postInvalidateDelayed(33)
               }
           }
           KT
