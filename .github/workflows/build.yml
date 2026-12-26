@@ -46,6 +46,7 @@ jobs:
           cat << 'EOF' > gradle.properties
           org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           EOF
+          echo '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' | base64 -d > app/lumen.keystore
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
@@ -60,6 +61,14 @@ jobs:
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('lumen.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -130,6 +139,13 @@ jobs:
                   val e = p.edit().putLong("startTimestamp", System.currentTimeMillis()).putBoolean("isRunning", true)
                   if (days == null) e.remove("goalDays") else e.putInt("goalDays", days)
                   e.commit()
+              }
+
+              // Changes only the goal; the start time is never touched.
+              fun setGoal(days: Int?) {
+                  val e = p.edit()
+                  if (days == null) e.remove("goalDays") else e.putInt("goalDays", days)
+                  e.apply()
               }
 
               fun history(): JSONArray =
@@ -258,7 +274,10 @@ jobs:
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
+          import android.text.Editable
           import android.text.InputFilter
+          import android.text.TextWatcher
+          import android.view.inputmethod.EditorInfo
           import android.text.InputType
           import android.util.TypedValue
           import android.view.Gravity
@@ -341,6 +360,17 @@ jobs:
                       setHintTextColor(Color.GRAY)
                       setText(store.goal?.toString() ?: "")
                   }
+                  input.imeOptions = EditorInfo.IME_ACTION_DONE
+                  input.setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
+                  input.addTextChangedListener(object : TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun afterTextChanged(s: Editable?) {
+                          store.setGoal(typedGoal())
+                          render()
+                          gem.invalidate()
+                      }
+                  })
                   action = HoldButton(this).apply { onFire = { toggle() } }
                   put(days, dp(64))
                   put(time, dp(56))
@@ -373,14 +403,20 @@ jobs:
                   super.onPause()
               }
 
+              private fun typedGoal(): Int? = input.text.toString().toIntOrNull()?.takeIf { it > 0 }
+
+              private fun hideKeyboard() {
+                  getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+                  input.clearFocus()
+              }
+
               private fun toggle() {
                   if (store.running) {
                       store.stop()
                       Toast.makeText(this, "Session saved", Toast.LENGTH_SHORT).show()
                   } else {
-                      store.begin(input.text.toString().toIntOrNull()?.takeIf { it > 0 })
-                      getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
-                      input.clearFocus()
+                      store.begin(typedGoal())
+                      hideKeyboard()
                   }
                   handler.removeCallbacks(tick)
                   tick.run()
@@ -401,7 +437,6 @@ jobs:
                   }
                   info.text = if (!running) "Ready when you are"
                       else "Started ${stamp(store.start)}\n" + (goal?.let { "Goal: $it days" } ?: "No goal")
-                  input.visibility = if (running) View.GONE else View.VISIBLE
                   action.holdMs = if (running) 5000L else 0L
                   action.accent = if (running) Color.rgb(255, 30, 110) else Color.rgb(0, 229, 255)
                   action.label = if (running) "HOLD 5s TO STOP" else "START"
