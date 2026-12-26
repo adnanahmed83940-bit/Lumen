@@ -1,0 +1,240 @@
+      - name: Lumen name, icon and glowing opal
+        run: |
+          pip install pillow numpy
+          cd opal
+          cat << 'PY' > lumen.py
+          import numpy as np
+          from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageChops
+
+          def render(N):
+              rng = np.random.default_rng(5)
+              k = N / 1024
+              Y, X = np.mgrid[0:N, 0:N].astype(np.float32) / k
+
+              def noise(cw, ch=None):
+                  ch = ch or cw
+                  g = rng.random((1024 // ch + 3, 1024 // cw + 3)).astype(np.float32)
+                  im = Image.fromarray(g).resize((int(g.shape[1] * cw * k), int(g.shape[0] * ch * k)), Image.BICUBIC)
+                  return np.asarray(im)[:N, :N].copy()
+
+              def blur(a, r):
+                  im = Image.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8))
+                  return np.asarray(im.filter(ImageFilter.GaussianBlur(r * k)), np.float32) / 255
+
+              def smooth(a, lo, hi):
+                  t = np.clip((a - lo) / (hi - lo), 0, 1)
+                  return t * t * (3 - 2 * t)
+
+              def screen(a, color, t):
+                  c = np.asarray(color, np.float32) / 255
+                  return 1 - (1 - a) * (1 - c * np.clip(t, 0, 1)[..., None])
+
+              # freeform outline (Catmull-Rom through control points)
+              p = np.array([(540,90),(700,185),(790,370),(830,560),(755,745),(590,850),(400,848),(245,745),(190,580),(265,450),(300,320),(410,165)], float)
+              outline = []
+              for i in range(len(p)):
+                  a, b, c, d = (p[(i + j - 1) % len(p)] for j in range(4))
+                  for t in np.linspace(0, 1, 20, endpoint=False):
+                      q = .5 * (2*b + (c-a)*t + (2*a-5*b+4*c-d)*t*t + (3*b-a-3*c+d)*t**3)
+                      outline.append((q[0] * k, q[1] * k))
+              mask = Image.new("L", (N, N))
+              ImageDraw.Draw(mask).polygon(outline, fill=255)
+              m = np.asarray(mask.filter(ImageFilter.GaussianBlur(k)), np.float32) / 255
+
+              # domed, gently lumpy surface gives the normals
+              low = np.asarray(mask.resize((64, 64), Image.BOX).filter(ImageFilter.GaussianBlur(4)), np.float32) / 255
+              low = Image.fromarray(np.sqrt(np.clip(low * 2 - 1, 0, 1)).astype(np.float32))
+              h = np.asarray(low.resize((N, N), Image.BICUBIC)) + (noise(190) - .5) * .35
+              dy, dx = np.gradient(h)
+              nx, ny = -dx * k * 150, -dy * k * 150
+              ln = np.sqrt(nx * nx + ny * ny + 1)
+              nx, ny, nz = nx / ln, ny / ln, 1 / ln
+
+              def warp(a, amount):  # refraction
+                  xi = np.clip((X + nx * amount) * k, 0, N - 1).astype(int)
+                  yi = np.clip((Y + ny * amount) * k, 0, N - 1).astype(int)
+                  return a[yi, xi]
+
+              t = Y / 1024
+              img = np.stack([np.interp(t, [.1,.4,.62,.85], c) for c in ([150,225,150,40], [225,246,215,120], [235,240,250,215])], -1).astype(np.float32) / 255
+              img *= (.78 + .4 * warp(noise(130), 160))[..., None]
+              colors = [(40,255,120),(255,240,60),(0,220,255),(40,90,255),(255,140,30),(200,80,255),(60,255,200)]
+              for i, col in enumerate(colors * 2):
+                  cw, ch = (26, 90) if i % 2 else (100, 30)
+                  patch = smooth(warp(noise(cw, ch), 90 + i * 9), .55, .9) * smooth(warp(noise(120), 50), .45, .75)
+                  grain = .55 + .9 * warp(noise(7, 45), 60)
+                  img = screen(img, col, patch * grain)
+                  if i % 3 == 0:  # saturate pockets so colour survives the brightness
+                      w = (patch * .55)[..., None]
+                      img = img * (1 - w) + np.array(col, np.float32) / 255 * w
+              img = np.clip(img, 0, 1) ** 1.9
+              deep = smooth(warp(noise(140), 180), .5, .8)[..., None] * .55
+              img = img * (1 - deep) + np.array((10, 90, 130), np.float32) / 255 * deep
+              # folded inner planes and caustic veins
+              for cell, amt, power, gain in [(110, 200, 14, .75), (55, 120, 22, .5), (200, 260, 30, .9)]:
+                  ridge = (1 - np.abs(warp(noise(cell), amt) * 2 - 1).clip(0, 1)) ** power
+                  img = screen(img, (255, 255, 255), ridge * gain * warp(noise(150), 0))
+
+              # rim, gloss and hard speculars
+              img = screen(img, (170, 250, 255), (1 - nz) ** 1.6 * .9)
+              light = np.clip(nx * -.45 + ny * -.6 + nz * .66, 0, 1)
+              img *= (.72 + .42 * light)[..., None]
+              img = screen(img, (255, 255, 255), light ** 40)
+              gloss = np.zeros_like(m)
+              for x, y, rx, ry, a in [(390,300,28,95,.9),(345,520,10,70,.7),(610,200,45,12,.8),(680,720,70,10,.6)]:
+                  gloss = np.maximum(gloss, np.exp(-(((X - x + (Y - y) * .45) / rx) ** 2 + ((Y - y) / ry) ** 2) ** 2) * a)
+              img = screen(img, (255, 255, 255), gloss)
+              # bloom from the brightest parts
+              hot = np.clip((img - .78) * 4, 0, 1)
+              soft = np.stack([blur(hot[..., c] * m, 16) for c in range(3)], -1)
+              img = 1 - (1 - img) * (1 - soft * .6)
+
+              gem = Image.fromarray(np.dstack([np.clip(img, 0, 1) * 255, m * 255]).astype(np.uint8), "RGBA")
+              out = Image.new("RGBA", (N, N))
+              d = ImageDraw.Draw(out)
+              def s(*v): return [x * k for x in v]
+              d.ellipse(s(300,850,700,935), fill=(8,10,12,255))
+              d.rectangle(s(300,852,700,892), fill=(8,10,12,255))
+              d.ellipse(s(300,812,700,892), fill=(24,30,34,255), outline=(90,170,180,255), width=int(2*k) or 1)
+              d.ellipse(s(370,830,630,866), fill=(50,150,170,255))
+              out.alpha_composite(gem)
+              return out
+
+          def logo(N, title=True):
+              g = render(N)
+              bg = Image.new("RGB", (N, N))
+              halo = Image.new("RGB", (N, N))
+              halo.paste(g, (0, 0), g)
+              for r, f in [(N // 9, 1.0), (N // 30, .7)]:
+                  glow = halo.filter(ImageFilter.GaussianBlur(r)).point(lambda v: int(v * f))
+                  bg = ImageChops.screen(bg, glow)
+              if title:
+                  small = g.resize((int(N * .86),) * 2, Image.LANCZOS)
+                  g = Image.new("RGBA", (N, N))
+                  g.paste(small, (int(N * .07), 0))
+                  halo = Image.new("RGB", (N, N))
+                  halo.paste(g, (0, 0), g)
+                  bg = Image.new("RGB", (N, N))
+                  for r, f in [(N // 9, 1.0), (N // 30, .7)]:
+                      bg = ImageChops.screen(bg, halo.filter(ImageFilter.GaussianBlur(r)).point(lambda v: int(v * f)))
+              bg.paste(g, (0, 0), g)
+              if title:
+                  add_title(bg, N, .885)
+              return bg
+
+          def add_title(img, N, cy):
+              try:
+                  font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-ExtraLight.ttf", N // 11)
+              except OSError:
+                  font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", N // 11)
+              d = ImageDraw.Draw(img)
+              gap = N // 28
+              widths = [d.textlength(c, font=font) for c in "LUMEN"]
+              x = (N - sum(widths) - gap * 4) / 2
+              for c, w in zip("LUMEN", widths):
+                  d.text((x, N * cy), c, font=font, fill=(235, 252, 255), anchor="lm")
+                  x += w + gap
+          import os
+          res = "app/src/main/res/"
+          os.makedirs(res + "drawable-nodpi", exist_ok=True)
+          os.makedirs(res + "drawable-anydpi-v26", exist_ok=True)
+          render(1024).save(res + "drawable-nodpi/stone.png")
+          icon = Image.new("RGB", (432, 432))
+          icon.paste(logo(1024).resize((290, 290), Image.LANCZOS), (71, 71))
+          icon.save(res + "drawable-nodpi/ic_fg.png")
+          os.remove(res + "drawable/ic_opal.xml")
+          with open(res + "drawable-anydpi-v26/ic_opal.xml", "w") as f:
+              f.write('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
+                      '<background android:drawable="@android:color/black"/>'
+                      '<foreground android:drawable="@drawable/ic_fg"/></adaptive-icon>')
+          PY
+          python3 lumen.py
+          sed -i 's/android:label="Opal"/android:label="Lumen"/' app/src/main/AndroidManifest.xml
+          sed -i 's/text = "OPAL"/text = "LUMEN"/' app/src/main/java/com/opal/app/MainActivity.kt
+          cat << 'KT' > app/src/main/java/com/opal/app/GemView.kt
+          package com.opal.app
+
+          import android.content.Context
+          import android.graphics.*
+          import android.os.SystemClock
+          import android.view.View
+          import kotlin.math.*
+
+          class GemView(c: Context, private val progress: () -> Float) : View(c) {
+              private val stone = BitmapFactory.decodeResource(resources, R.drawable.stone,
+                  BitmapFactory.Options().apply { inScaled = false })
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+              private val add = PorterDuffXfermode(PorterDuff.Mode.ADD)
+              private val atop = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+              private val box = RectF()
+              private var gx = 0f
+              private var gy = 0f
+              private var gr = 0f
+
+              init { setLayerType(LAYER_TYPE_HARDWARE, null) }
+
+              fun place(x: Float, y: Float, r: Float) {
+                  gx = x; gy = y; gr = r
+                  invalidate()
+              }
+
+              private fun light(c: Canvas, x: Float, y: Float, r: Float, color: Int, alpha: Float) {
+                  if (r <= 0f) return
+                  paint.reset()
+                  paint.isAntiAlias = true
+                  paint.xfermode = add
+                  val a = (alpha.coerceIn(0f, 1f) * 255).toInt()
+                  val inner = (color and 0xFFFFFF) or (a shl 24)
+                  val mid = (color and 0xFFFFFF) or ((a / 3) shl 24)
+                  paint.shader = RadialGradient(x, y, r, intArrayOf(inner, mid, 0),
+                      floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+                  c.drawCircle(x, y, r, paint)
+              }
+
+              override fun onDraw(c: Canvas) {
+                  if (gr <= 1f) return
+                  val p = progress()
+                  val t = (SystemClock.uptimeMillis() % 600_000L) / 1000f
+                  val breath = 0.92f + 0.08f * sin(t * 1.4f)
+                  val power = (0.65f + 0.35f * p) * breath
+                  val cy = gy - gr * 0.1f
+                  light(c, gx, cy, gr * (2.2f + p), 0xFF58E8FF.toInt(), 0.55f * power)
+                  light(c, gx, cy, gr * 1.35f, Color.WHITE, 0.6f * power)
+
+                  // The bitmap is square; the stone and stand fill about 85% of its height.
+                  val half = gr * 0.95f
+                  box.set(gx - half, gy - half, gx + half, gy + half)
+                  val layer = c.saveLayer(box, null)
+                  paint.reset()
+                  paint.isAntiAlias = true
+                  paint.isFilterBitmap = true
+                  c.drawBitmap(stone, null, box, paint)
+                  // Moving play-of-color, kept inside the stone by SRC_ATOP.
+                  val shift = (t * 0.12f % 1f) * half * 2
+                  paint.xfermode = atop
+                  paint.shader = LinearGradient(box.left + shift, box.top, box.left + half + shift, box.top + half,
+                      intArrayOf(0x0000FFC8, 0x6000FFC8, 0x553C78FF, 0x55FF50DC, 0x50FFD23C, 0x0000FFC8),
+                      null, Shader.TileMode.REPEAT)
+                  c.drawRect(box, paint)
+                  c.restoreToCount(layer)
+
+                  light(c, gx, cy, gr * 0.75f, 0xFFBFFFF4.toInt(), (0.18f + 0.45f * p * p) * breath)
+                  val spots = floatArrayOf(-0.22f, -0.42f, 0.18f, -0.55f, 0.36f, 0.12f, -0.34f, 0.22f, 0.04f, -0.08f)
+                  for (i in 0 until 5) {
+                      val f = max(0f, sin(t * 1.9f + i * 2.1f)).pow(4)
+                      val x = gx + spots[i * 2] * gr
+                      val y = gy + spots[i * 2 + 1] * gr
+                      val s = gr * (0.1f + 0.2f * p) * f
+                      light(c, x, y, s, Color.WHITE, f)
+                      paint.reset()
+                      paint.xfermode = add
+                      paint.color = Color.argb((200 * f).toInt(), 255, 255, 255)
+                      paint.strokeWidth = gr * 0.007f
+                      c.drawLine(x - s * 1.6f, y, x + s * 1.6f, y, paint)
+                      c.drawLine(x, y - s * 1.6f, x, y + s * 1.6f, paint)
+                  }
+                  postInvalidateDelayed(33)
+              }
+          }
+          KT
+
