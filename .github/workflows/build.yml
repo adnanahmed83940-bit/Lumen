@@ -1,3 +1,465 @@
+name: Build Lumen APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate project
+        run: |
+          mkdir -p opal/app/src/main/java/com/opal/app opal/app/src/main/res/values
+          cd opal
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Lumen"
+          include ':app'
+          EOF
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          EOF
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.opal.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.opal.app'
+                  minSdk 28
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Lumen" android:icon="@drawable/ic_opal" android:theme="@style/Opal">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="portrait" android:windowSoftInputMode="adjustPan">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <resources>
+              <style name="Opal" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">#000000</item>
+                  <item name="android:navigationBarColor">#000000</item>
+                  <item name="android:colorAccent">#00E5FF</item>
+              </style>
+          </resources>
+          EOF
+
+      - name: Generate Kotlin sources
+        run: |
+          cd opal/app/src/main/java/com/opal/app
+          cat << 'EOF' > Store.kt
+          package com.opal.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          const val DAY_MS = 86_400_000L
+
+          fun stamp(ms: Long): String =
+              SimpleDateFormat("EEE, MMM dd, yyyy • HH:mm:ss", Locale.US).format(Date(ms))
+
+          fun duration(ms: Long): String {
+              val s = ms / 1000
+              return String.format(Locale.US, "%02dd %02dh %02dm %02ds", s / 86400, s / 3600 % 24, s / 60 % 60, s % 60)
+          }
+
+          class Store(c: Context) {
+              private val p = c.getSharedPreferences("opal", Context.MODE_PRIVATE)
+              val running get() = p.getBoolean("isRunning", false)
+              val start get() = p.getLong("startTimestamp", 0L)
+              val goal: Int? get() = if (p.contains("goalDays")) p.getInt("goalDays", 0) else null
+              val elapsed get() = if (running) (System.currentTimeMillis() - start).coerceAtLeast(0L) else 0L
+              val progress: Float get() {
+                  val g = goal ?: return 0f
+                  return (elapsed.toDouble() / (g * DAY_MS)).coerceIn(0.0, 1.0).toFloat()
+              }
+
+              fun begin(days: Int?) {
+                  val e = p.edit().putLong("startTimestamp", System.currentTimeMillis()).putBoolean("isRunning", true)
+                  if (days == null) e.remove("goalDays") else e.putInt("goalDays", days)
+                  e.commit()
+              }
+
+              fun history(): JSONArray =
+                  runCatching { JSONArray(p.getString("history", "[]")) }.getOrDefault(JSONArray())
+
+              fun stop() {
+                  if (!running) return
+                  val end = System.currentTimeMillis()
+                  val log = history().put(
+                      JSONObject()
+                          .put("start", stamp(start))
+                          .put("stop", stamp(end))
+                          .put("duration", duration((end - start).coerceAtLeast(0L)))
+                  )
+                  p.edit().putBoolean("isRunning", false).putString("history", log.toString()).commit()
+              }
+
+              fun clearHistory() { p.edit().remove("history").commit() }
+          }
+          EOF
+          cat << 'EOF' > HoldButton.kt
+          package com.opal.app
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.os.SystemClock
+          import android.view.HapticFeedbackConstants
+          import android.view.MotionEvent
+          import android.view.View
+
+          class HoldButton(c: Context) : View(c) {
+              var label = ""
+                  set(v) { field = v; contentDescription = v; invalidate() }
+              var holdMs = 0L
+              var accent = Color.WHITE
+              var onFire: () -> Unit = {}
+              private var armed = false
+              private var since = 0L
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val dp = resources.displayMetrics.density
+              private val fire = Runnable {
+                  if (armed) {
+                      armed = false
+                      performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                      invalidate()
+                      onFire()
+                  }
+              }
+
+              private fun cancel() {
+                  armed = false
+                  removeCallbacks(fire)
+                  invalidate()
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          armed = true
+                          since = SystemClock.elapsedRealtime()
+                          parent.requestDisallowInterceptTouchEvent(true)
+                          if (holdMs > 0) postDelayed(fire, holdMs)
+                          invalidate()
+                      }
+                      MotionEvent.ACTION_MOVE ->
+                          if (e.x < 0 || e.y < 0 || e.x > width || e.y > height) cancel()
+                      MotionEvent.ACTION_UP -> {
+                          val tap = armed && holdMs == 0L
+                          cancel()
+                          if (tap) onFire()
+                      }
+                      MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancel()
+                  }
+                  return true
+              }
+
+              override fun onWindowFocusChanged(focus: Boolean) {
+                  super.onWindowFocusChanged(focus)
+                  if (!focus) cancel()
+              }
+
+              override fun onDetachedFromWindow() {
+                  cancel()
+                  super.onDetachedFromWindow()
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val r = h / 2
+                  paint.style = Paint.Style.FILL
+                  paint.color = Color.rgb(12, 12, 16)
+                  c.drawRoundRect(0f, 0f, w, h, r, r, paint)
+                  if (armed && holdMs > 0) {
+                      val f = ((SystemClock.elapsedRealtime() - since).toFloat() / holdMs).coerceAtMost(1f)
+                      c.save()
+                      c.clipRect(0f, 0f, w * f, h)
+                      paint.color = accent
+                      paint.alpha = 150
+                      c.drawRoundRect(0f, 0f, w, h, r, r, paint)
+                      c.restore()
+                      postInvalidateOnAnimation()
+                  }
+                  paint.style = Paint.Style.STROKE
+                  paint.strokeWidth = dp
+                  paint.color = accent
+                  c.drawRoundRect(dp, dp, w - dp, h - dp, r, r, paint)
+                  paint.style = Paint.Style.FILL
+                  paint.color = Color.WHITE
+                  paint.textSize = 14 * dp
+                  paint.textAlign = Paint.Align.CENTER
+                  paint.letterSpacing = 0.15f
+                  c.drawText(label, w / 2, r - (paint.ascent() + paint.descent()) / 2, paint)
+              }
+          }
+          EOF
+          cat << 'EOF' > MainActivity.kt
+          package com.opal.app
+
+          import android.app.Activity
+          import android.app.Dialog
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputFilter
+          import android.text.InputType
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.*
+          import java.util.Locale
+          import kotlin.math.floor
+          import kotlin.math.min
+
+          class MainActivity : Activity() {
+              private lateinit var store: Store
+              private lateinit var gem: GemView
+              private lateinit var days: TextView
+              private lateinit var time: TextView
+              private lateinit var percent: TextView
+              private lateinit var info: TextView
+              private lateinit var input: EditText
+              private lateinit var action: HoldButton
+              private val handler = Handler(Looper.getMainLooper())
+              private val tick = object : Runnable {
+                  override fun run() {
+                      render()
+                      if (store.running) handler.postDelayed(this, 1000 - store.elapsed % 1000)
+                  }
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun label(size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+                  textSize = size
+                  setTextColor(color)
+                  gravity = Gravity.CENTER
+                  setShadowLayer(10f, 0f, 0f, Color.BLACK)
+              }
+
+              private fun counter(max: Int) = label(max.toFloat()).apply {
+                  maxLines = 1
+                  typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                  fontFeatureSettings = "tnum"
+                  setAutoSizeTextTypeUniformWithConfiguration(12, max, 1, TypedValue.COMPLEX_UNIT_SP)
+              }
+
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  store = Store(this)
+                  gem = GemView(this) { store.progress }
+                  val column = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(24), dp(12), dp(24), dp(20))
+                  }
+                  fun put(v: View, h: Int = -2) = column.addView(v, LinearLayout.LayoutParams(-1, h))
+
+                  val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                  header.addView(label(18f).apply {
+                      text = "LUMEN"
+                      letterSpacing = 0.4f
+                      gravity = Gravity.START
+                  }, LinearLayout.LayoutParams(0, -2, 1f))
+                  header.addView(HoldButton(this).apply {
+                      label = "HISTORY"
+                      accent = Color.DKGRAY
+                      onFire = { showHistory() }
+                  }, LinearLayout.LayoutParams(dp(120), dp(40)))
+                  put(header)
+
+                  val space = View(this)
+                  column.addView(space, LinearLayout.LayoutParams(-1, 0, 1f))
+                  days = counter(52)
+                  time = counter(44)
+                  percent = label(22f, Color.rgb(0, 229, 255))
+                  info = label(12f, Color.LTGRAY)
+                  input = EditText(this).apply {
+                      hint = "Goal in days (blank = no goal)"
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      filters = arrayOf(InputFilter.LengthFilter(5))
+                      gravity = Gravity.CENTER
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                      setText(store.goal?.toString() ?: "")
+                  }
+                  action = HoldButton(this).apply { onFire = { toggle() } }
+                  put(days, dp(64))
+                  put(time, dp(56))
+                  put(percent)
+                  put(info, dp(48))
+                  put(input, dp(52))
+                  put(action, dp(58))
+
+                  space.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                      val x = column.width / 2f
+                      val y = v.top + v.height / 2f
+                      val r = min(column.width * 0.42f, v.height * 0.55f)
+                      gem.post { gem.place(x, y, r) }
+                  }
+                  setContentView(FrameLayout(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      addView(gem, FrameLayout.LayoutParams(-1, -1))
+                      addView(column, FrameLayout.LayoutParams(-1, -1))
+                  })
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.removeCallbacks(tick)
+                  tick.run()
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(tick)
+                  super.onPause()
+              }
+
+              private fun toggle() {
+                  if (store.running) {
+                      store.stop()
+                      Toast.makeText(this, "Session saved", Toast.LENGTH_SHORT).show()
+                  } else {
+                      store.begin(input.text.toString().toIntOrNull()?.takeIf { it > 0 })
+                      getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+                      input.clearFocus()
+                  }
+                  handler.removeCallbacks(tick)
+                  tick.run()
+                  gem.invalidate()
+              }
+
+              private fun render() {
+                  val running = store.running
+                  val ms = store.elapsed
+                  val s = ms / 1000
+                  val goal = store.goal
+                  days.text = "${s / 86400} DAYS"
+                  time.text = String.format(Locale.US, "%02d : %02d : %02d", s / 3600 % 24, s / 60 % 60, s % 60)
+                  percent.visibility = if (running && goal != null) View.VISIBLE else View.INVISIBLE
+                  if (running && goal != null) {
+                      val pct = floor(ms * 10000.0 / (goal * DAY_MS)) / 100
+                      percent.text = String.format(Locale.US, "%.2f%%", pct)
+                  }
+                  info.text = if (!running) "Ready when you are"
+                      else "Started ${stamp(store.start)}\n" + (goal?.let { "Goal: $it days" } ?: "No goal")
+                  input.visibility = if (running) View.GONE else View.VISIBLE
+                  action.holdMs = if (running) 5000L else 0L
+                  action.accent = if (running) Color.rgb(255, 30, 110) else Color.rgb(0, 229, 255)
+                  action.label = if (running) "HOLD 5s TO STOP" else "START"
+
+                  val brightness = if (store.progress >= 1f) 1f else -1f
+                  if (window.attributes.screenBrightness != brightness) {
+                      window.attributes = window.attributes.also { it.screenBrightness = brightness }
+                  }
+              }
+
+              private fun showHistory() {
+                  val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.BLACK)
+                      setPadding(dp(20), dp(20), dp(20), dp(20))
+                  }
+                  val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  fun fill() {
+                      list.removeAllViews()
+                      val log = store.history()
+                      if (log.length() == 0) {
+                          list.addView(label(14f, Color.GRAY).apply { text = "No completed sessions yet" })
+                      }
+                      for (i in log.length() - 1 downTo 0) {
+                          val e = log.getJSONObject(i)
+                          list.addView(label(13f, Color.LTGRAY).apply {
+                              gravity = Gravity.START
+                              setPadding(0, dp(12), 0, dp(12))
+                              text = "${e.getString("duration")}\nStart: ${e.getString("start")}\nStop:  ${e.getString("stop")}"
+                          })
+                          list.addView(View(this).apply { setBackgroundColor(Color.rgb(32, 32, 40)) },
+                              LinearLayout.LayoutParams(-1, dp(1)))
+                      }
+                  }
+                  fill()
+                  root.addView(label(18f).apply { text = "HISTORY" }, LinearLayout.LayoutParams(-1, dp(48)))
+                  root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+                  root.addView(HoldButton(this).apply {
+                      label = "HOLD 5s TO CLEAR"
+                      holdMs = 5000L
+                      accent = Color.rgb(255, 30, 110)
+                      onFire = { store.clearHistory(); fill() }
+                  }, LinearLayout.LayoutParams(-1, dp(54)))
+                  root.addView(HoldButton(this).apply {
+                      label = "CLOSE"
+                      accent = Color.DKGRAY
+                      onFire = { dialog.dismiss() }
+                  }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) })
+                  dialog.setContentView(root)
+                  dialog.show()
+              }
+          }
+          EOF
+
       - name: Lumen name, icon and glowing opal
         run: |
           pip install pillow numpy
@@ -126,7 +588,7 @@
               try:
                   font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-ExtraLight.ttf", N // 11)
               except OSError:
-                  font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", N // 11)
+                  font = ImageFont.load_default(N // 11)
               d = ImageDraw.Draw(img)
               gap = N // 28
               widths = [d.textlength(c, font=font) for c in "LUMEN"]
@@ -142,15 +604,12 @@
           icon = Image.new("RGB", (432, 432))
           icon.paste(logo(1024).resize((290, 290), Image.LANCZOS), (71, 71))
           icon.save(res + "drawable-nodpi/ic_fg.png")
-          os.remove(res + "drawable/ic_opal.xml")
           with open(res + "drawable-anydpi-v26/ic_opal.xml", "w") as f:
               f.write('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
                       '<background android:drawable="@android:color/black"/>'
                       '<foreground android:drawable="@drawable/ic_fg"/></adaptive-icon>')
           PY
           python3 lumen.py
-          sed -i 's/android:label="Opal"/android:label="Lumen"/' app/src/main/AndroidManifest.xml
-          sed -i 's/text = "OPAL"/text = "LUMEN"/' app/src/main/java/com/opal/app/MainActivity.kt
           cat << 'KT' > app/src/main/java/com/opal/app/GemView.kt
           package com.opal.app
 
@@ -238,3 +697,14 @@
           }
           KT
 
+      - name: Build debug APK
+        working-directory: opal
+        run: |
+          gradle wrapper --gradle-version 8.9
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-debug-apk
+          path: opal/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
